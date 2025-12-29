@@ -60,32 +60,56 @@ class ADUserInfo:
         '''
 
         try:
+            logger.info(f"Attempting to fetch AD data for user: {self.login}")
             result = subprocess.run(
                 ["powershell", "-Command", command],
                 capture_output=True,
                 text=True,
                 timeout=20,
-                encoding='cp866'
+                encoding='utf-8',
+                errors='replace'  # Заменяем невалидные символы вместо ошибки
             )
 
-            if result.returncode == 0 and result.stdout.strip():
+            if result.returncode != 0:
+                logger.warning(f"PowerShell command failed with return code {result.returncode}")
+                logger.warning(f"PowerShell stderr: {result.stderr}")
+                logger.warning(f"PowerShell stdout: {result.stdout}")
+                return False
+            
+            # Проверяем, что stdout не None и не пустой
+            if not result.stdout or not result.stdout.strip():
+                logger.warning(f"No output from PowerShell for user {self.login}")
+                return False
+            
+            try:
                 self.user_data = json.loads(result.stdout)
+                logger.info(f"Successfully fetched AD data for {self.login}: {self.user_data}")
                 return True
-            return False
+            except json.JSONDecodeError as je:
+                logger.error(f"Failed to parse JSON from PowerShell output for {self.login}: {je}")
+                logger.error(f"Raw output: {result.stdout[:500]}")  # Первые 500 символов
+                return False
 
+        except subprocess.TimeoutExpired:
+            logger.error(f"Timeout while fetching AD data for {self.login}")
+            return False
         except Exception as e:
-            logger.warning(f"Failed to fetch AD data for {self.login}: {e}")
+            error_msg = str(e)
+            logger.error(f"Exception while fetching AD data for {self.login}: {error_msg}")
+            if 'result' in locals():
+                logger.error(f"PowerShell stderr: {result.stderr}")
+                logger.error(f"PowerShell stdout: {result.stdout[:500]}")
             return False
 
     def _extract_basic_info(self):
         """Извлекает основную информацию о пользователе"""
-        # Получаем основные данные из стандартных атрибутов
-        self.result['first_name'] = self.user_data.get('GivenName', '')
-        self.result['sur_name'] = self.user_data.get('Surname', '')
-        self.result['second_name'] = self.user_data.get('MiddleName', '')
+        # Получаем основные данные из стандартных атрибутов (безопасная обработка None)
+        self.result['first_name'] = self.user_data.get('GivenName') or ''
+        self.result['sur_name'] = self.user_data.get('Surname') or ''
+        self.result['second_name'] = self.user_data.get('MiddleName') or ''
 
         # Если имя или фамилия не найдены, пробуем извлечь из полного имени
-        full_name = self.user_data.get('Name', '')
+        full_name = self.user_data.get('Name') or ''
         if full_name and (not self.result['first_name'] or not self.result['sur_name']):
             parsed_name = self._parse_full_name(full_name)
             if not self.result['first_name']:
@@ -103,7 +127,7 @@ class ADUserInfo:
 
         # Если все еще не найдено, пробуем из полного имени
         if not self.result['second_name']:
-            full_name = self.user_data.get('Name', '')
+            full_name = self.user_data.get('Name') or ''
             if full_name:
                 name_parts = full_name.split()
                 if len(name_parts) >= 3 and self._is_middle_name(name_parts[2]):
@@ -111,7 +135,7 @@ class ADUserInfo:
 
     def _extract_department(self):
         """Извлекает информацию об отделе"""
-        department = self.user_data.get('Department', '')
+        department = self.user_data.get('Department') or ''
         if department:
             self.result['department'] = department
         else:
@@ -119,7 +143,7 @@ class ADUserInfo:
 
     def _extract_position(self):
         """Извлекает информацию о должности"""
-        position = self.user_data.get('Title', '')
+        position = self.user_data.get('Title') or ''
         if position:
             self.result['position'] = position
         else:
@@ -135,7 +159,7 @@ class ADUserInfo:
         attributes_to_check = ['DisplayName', 'Description']
 
         for attr in attributes_to_check:
-            value = self.user_data.get(attr, '')
+            value = self.user_data.get(attr) or ''
             if value:
                 middle_name = self._extract_middle_name_from_text(value)
                 if middle_name:
@@ -233,17 +257,17 @@ class ADUserInfo:
             str: Найденный отдел или пустая строка
         """
         # Компания иногда содержит отдел
-        company = self.user_data.get('Company', '')
+        company = self.user_data.get('Company') or ''
         if company and any(word in company.lower() for word in ['отдел', 'департамент', 'управление', 'служба']):
             return company
 
         # Офис может содержать информацию об отделе
-        office = self.user_data.get('Office', '')
+        office = self.user_data.get('Office') or ''
         if office and any(word in office.lower() for word in ['отдел', 'кабинет', 'офис']):
             return office
 
         # Описание может содержать отдел
-        description = self.user_data.get('Description', '')
+        description = self.user_data.get('Description') or ''
         if description:
             dept_patterns = [
                 r'отдел[а-я]*\s+([^.,!?]+)',
@@ -254,7 +278,7 @@ class ADUserInfo:
 
             for pattern in dept_patterns:
                 match = re.search(pattern, description, re.IGNORECASE)
-                if match:
+                if match and match.group(1):
                     return match.group(1).strip()
 
         return ''
@@ -267,7 +291,7 @@ class ADUserInfo:
             str: Найденная должность или пустая строка
         """
         # Описание может содержать должность
-        description = self.user_data.get('Description', '')
+        description = self.user_data.get('Description') or ''
         if description:
             position_patterns = [
                 r'должность[а-я]*\s*:\s*([^.,!?]+)',
@@ -278,11 +302,11 @@ class ADUserInfo:
 
             for pattern in position_patterns:
                 match = re.search(pattern, description, re.IGNORECASE)
-                if match:
+                if match and match.group(1):
                     return match.group(1).strip()
 
         # DisplayName иногда содержит должность
-        display_name = self.user_data.get('DisplayName', '')
+        display_name = self.user_data.get('DisplayName') or ''
         if display_name and any(
                 word in display_name.lower() for word in ['инженер', 'менеджер', 'специалист', 'руководитель']):
             return self._extract_position_from_display_name(display_name)

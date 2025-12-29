@@ -82,18 +82,37 @@ def register_routes(app: Flask) -> None:
     def healthcheck():
         return {"status": "ok"}, 200
 
-    # Debug endpoint for Kerberos Authentication
-    @app.get("/debug/kerberos")
-    def debug_kerberos():
-        """Debug endpoint to check Kerberos authentication info."""
-        if not app.config.get('KERBEROS_AUTH_DEBUG', False):
-            abort(404)
+    # Debug endpoint for Authentication
+    @app.get("/debug/auth")
+    def debug_auth():
+        """Debug endpoint to check authentication info."""
+        from flask import g, request
+        from database.models import db_manager, User
         
-        from flask import g
         user_info = g.get('user_info', {})
+        username = user_info.get('username')
+        
+        # Получаем данные из БД
+        db_data = None
+        if username:
+            try:
+                session = db_manager.get_session()
+                try:
+                    user = session.query(User).filter(User.username == username.lower()).first()
+                    if user:
+                        db_data = user.to_dict()
+                finally:
+                    session.close()
+            except Exception as e:
+                db_data = {'error': str(e)}
         
         return jsonify({
             "user_info": user_info,
+            "db_data": db_data,
+            "request_headers": {
+                "authorization": request.headers.get('Authorization', 'Not present'),
+                "user_agent": request.headers.get('User-Agent', ''),
+            },
             "config": {
                 "kerberos_auth_enabled": app.config.get('KERBEROS_AUTH_ENABLED', True),
                 "kerberos_service_name": app.config.get('KERBEROS_SERVICE_NAME', 'HTTP'),
@@ -129,7 +148,7 @@ def register_routes(app: Flask) -> None:
     @app.get("/user/info-test")
     def user_info_test():
         from flask import g
-        from .models import db_manager, User, KerberosUser
+        from database.models import db_manager, User
         
         info = g.get('user_info', {}) or {}
         if not info.get('username'):
@@ -167,29 +186,40 @@ def register_routes(app: Flask) -> None:
         try:
             session = db_manager.get_session()
             try:
-                # Пробуем получить данные из KerberosUser
-                ku = session.query(KerberosUser).filter(KerberosUser.username == username.lower()).first()
-                if ku:
-                    payload['surname'] = ku.surname or payload.get('surname', '')
-                    payload['fst_name'] = ku.fst_name or payload.get('fst_name', '')
-                    payload['sec_name'] = ku.sec_name or payload.get('sec_name', '')
-                    payload['department'] = ku.department or payload.get('department', '')
-                    payload['position'] = ku.position or payload.get('position', '')
-                    payload['full_name'] = ku._get_full_name_from_parts() or ku.full_name or payload.get('full_name', '')
-                    payload['role'] = ku.role
-                    payload['email'] = ku.email or ''
-                    payload['last_login'] = ku.last_login.isoformat() if ku.last_login else None
-                else:
-                    # Если нет KerberosUser, пробуем User
-                    user = session.query(User).filter(User.username == username.lower()).first()
-                    if user:
-                        payload['surname'] = user.surname or payload.get('surname', '')
-                        payload['fst_name'] = user.fst_name or payload.get('fst_name', '')
-                        payload['sec_name'] = user.sec_name or payload.get('sec_name', '')
-                        payload['department'] = user.department or payload.get('department', '')
-                        payload['position'] = user.position or payload.get('position', '')
-                        payload['full_name'] = user._get_full_name_from_parts() or user.full_name or payload.get('full_name', '')
-                        payload['email'] = user.email or ''
+                # Получаем данные из единой таблицы users
+                user = session.query(User).filter(User.username == username.lower()).first()
+                if user:
+                    # Безопасное получение данных с проверкой на None и валидацией
+                    def safe_str(value):
+                        """Безопасное преобразование в строку"""
+                        if value is None:
+                            return ''
+                        if isinstance(value, (int, float)):
+                            # Если это число 0 или меньше - возвращаем пустую строку
+                            if value <= 0:
+                                return ''
+                            return str(value)
+                        value_str = str(value).strip()
+                        # Проверяем на мусорные значения
+                        if value_str in ['0', '00', '000', '0000', '00000', '000000']:
+                            return ''
+                        return value_str
+                    
+                    payload['surname'] = safe_str(user.surname) or payload.get('surname', '')
+                    payload['fst_name'] = safe_str(user.fst_name) or payload.get('fst_name', '')
+                    payload['sec_name'] = safe_str(user.sec_name) or payload.get('sec_name', '')
+                    payload['department'] = safe_str(user.department) or payload.get('department', '')
+                    payload['position'] = safe_str(user.position) or payload.get('position', '')
+                    
+                    # Формируем full_name из частей или используем существующий
+                    full_name_from_parts = user._get_full_name_from_parts()
+                    payload['full_name'] = (full_name_from_parts or safe_str(user.full_name) or payload.get('full_name', '')).strip()
+                    
+                    payload['role'] = user.role
+                    payload['email'] = safe_str(user.email) or ''
+                    payload['principal'] = safe_str(user.principal) or payload.get('principal', '')
+                    payload['realm'] = safe_str(user.realm) or payload.get('domain', '')
+                    payload['last_login'] = user.last_login.isoformat() if user.last_login else None
             finally:
                 session.close()
         except Exception as e:

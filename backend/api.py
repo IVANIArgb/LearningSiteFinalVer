@@ -7,9 +7,9 @@ from flask import Blueprint, request, jsonify, g
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, or_
 
-from .models import (
+from database.models import (
     User, Course, Lesson,
-    UserCourseProgress, UserLessonProgress, KerberosUser, KerberosSession,
+    UserCourseProgress, UserLessonProgress,
     Question, Answer, QuestionAttachment, AnswerAttachment
 )
 
@@ -18,7 +18,7 @@ api_bp = Blueprint('api', __name__, url_prefix='/api')
 
 # Глобальный менеджер базы данных
 # Используем тот же экземпляр, что и в models.py
-from .models import db_manager
+from database.models import db_manager
 
 
 def get_db_session() -> Session:
@@ -543,7 +543,7 @@ def register_user():
         new_user = User(
             username=username.lower(),
             full_name=data.get('full_name', username),
-            department=data.get('department', 'Общий отдел'),
+            department=data.get('department', ''),
             email=data.get('email', f"{username.lower()}@company.com"),
             is_active=True
         )
@@ -578,20 +578,10 @@ def check_user_registration():
         user = session.query(User).filter(User.username == username).first()
         user_exists = user is not None
         
-        # Проверяем в таблице KerberosUser
-        kerberos_user = session.query(KerberosUser).filter(KerberosUser.username == username).first()
-        kerberos_user_exists = kerberos_user is not None
-        
         return jsonify({
             'username': username,
             'user_registered': user_exists,
-            'kerberos_user_registered': kerberos_user_exists,
-            'user_data': user.to_dict() if user else None,
-            'kerberos_user_data': {
-                'username': kerberos_user.username,
-                'principal': kerberos_user.principal,
-                'role': kerberos_user.role
-            } if kerberos_user else None
+            'user_data': user.to_dict() if user else None
         })
     
     except Exception as e:
@@ -651,16 +641,20 @@ def init_api(app):
     app.register_blueprint(api_bp)
     
     # Инициализируем базу данных
+    # БЕЗОПАСНО: create_tables() создает таблицы только если их нет
+    # Не удаляет существующие данные!
     db_manager.create_tables()
 
-    # Очищаем устаревшие/лишние таблицы и записи (mac_users, kerberos_users)
+    # Очищаем устаревшие таблицы (mac_users, kerberos_users)
+    # Это безопасно - удаляет только старые таблицы, не users
     try:
-        db_manager.cleanup_legacy_and_kerberos()
+        db_manager.cleanup_legacy_tables()
     except Exception:
         pass
     
-    # Создаем тестовые данные если нужно
-    if app.config.get('DATABASE_INIT_SAMPLE_DATA', True):
+    # Инициализация БД (пользователи создаются автоматически при аутентификации)
+    # Этот метод больше не создает тестовые данные
+    if app.config.get('DATABASE_INIT_SAMPLE_DATA', False):
         db_manager.init_sample_data()
     
     return api_bp

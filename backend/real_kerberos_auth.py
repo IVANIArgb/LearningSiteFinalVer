@@ -7,7 +7,7 @@ from flask import request, g
 
 import spnego
 from ldap3 import Server, Connection, ALL, NTLM
-from .ad_user_info import get_user_info_by_login
+from auth.ad_user_info import get_user_info_by_login
 
 
 class RealKerberosAuth:
@@ -40,7 +40,7 @@ class RealKerberosAuth:
                         
                         # Авторегистрация в БД как обычного пользователя
                         try:
-                            from .models import db_manager, User
+                            from database.models import db_manager, User
                             session = db_manager.get_session()
                             user = session.query(User).filter(User.username == username.lower()).first()
                             if not user:
@@ -48,7 +48,7 @@ class RealKerberosAuth:
                                 surname = ad_info.get('sur_name', '') if ad_info and ad_info.get('sur_name') not in ['Не указано', 'Ошибка'] else ''
                                 fst_name = ad_info.get('first_name', '') if ad_info and ad_info.get('first_name') not in ['Не указано', 'Ошибка'] else ''
                                 sec_name = ad_info.get('second_name', '') if ad_info and ad_info.get('second_name') not in ['Не указано', 'Ошибка'] else ''
-                                department = ad_info.get('department', 'Общий отдел') if ad_info and ad_info.get('department') not in ['Не указано', 'Ошибка'] else 'Общий отдел'
+                                department = ad_info.get('department', '') if ad_info and ad_info.get('department') not in ['Не указано', 'Ошибка'] else ''
                                 position = ad_info.get('position', '') if ad_info and ad_info.get('position') not in ['Не указано', 'Ошибка'] else ''
                                 
                                 name_parts = [surname, fst_name, sec_name]
@@ -75,7 +75,7 @@ class RealKerberosAuth:
                         surname = ad_info.get('sur_name', '') if ad_info and ad_info.get('sur_name') not in ['Не указано', 'Ошибка'] else ''
                         fst_name = ad_info.get('first_name', '') if ad_info and ad_info.get('first_name') not in ['Не указано', 'Ошибка'] else ''
                         sec_name = ad_info.get('second_name', '') if ad_info and ad_info.get('second_name') not in ['Не указано', 'Ошибка'] else ''
-                        department = ad_info.get('department', 'Общий отдел') if ad_info and ad_info.get('department') not in ['Не указано', 'Ошибка'] else 'Общий отдел'
+                        department = ad_info.get('department', '') if ad_info and ad_info.get('department') not in ['Не указано', 'Ошибка'] else ''
                         position = ad_info.get('position', '') if ad_info and ad_info.get('position') not in ['Не указано', 'Ошибка'] else ''
                         
                         name_parts = [surname, fst_name, sec_name]
@@ -134,7 +134,7 @@ class RealKerberosAuth:
             # Role resolution and user registration/update
             role = 'user'
             try:
-                from .models import db_manager, KerberosUser, User
+                from database.models import db_manager, User
                 session = db_manager.get_session()
                 try:
                     # Обновляем или создаем KerberosUser
@@ -155,7 +155,7 @@ class RealKerberosAuth:
                         surname = ad_info.get('sur_name', '') if ad_info and ad_info.get('sur_name') not in ['Не указано', 'Ошибка'] else ''
                         fst_name = ad_info.get('first_name', '') if ad_info and ad_info.get('first_name') not in ['Не указано', 'Ошибка'] else ''
                         sec_name = ad_info.get('second_name', '') if ad_info and ad_info.get('second_name') not in ['Не указано', 'Ошибка'] else ''
-                        department = ad_info.get('department', 'Общий отдел') if ad_info and ad_info.get('department') not in ['Не указано', 'Ошибка'] else 'Общий отдел'
+                        department = ad_info.get('department', '') if ad_info and ad_info.get('department') not in ['Не указано', 'Ошибка'] else ''
                         position = ad_info.get('position', '') if ad_info and ad_info.get('position') not in ['Не указано', 'Ошибка'] else ''
                         
                         # Формируем полное имя
@@ -195,7 +195,7 @@ class RealKerberosAuth:
                         surname = ad_info.get('sur_name', '') if ad_info and ad_info.get('sur_name') not in ['Не указано', 'Ошибка'] else ''
                         fst_name = ad_info.get('first_name', '') if ad_info and ad_info.get('first_name') not in ['Не указано', 'Ошибка'] else ''
                         sec_name = ad_info.get('second_name', '') if ad_info and ad_info.get('second_name') not in ['Не указано', 'Ошибка'] else ''
-                        department = ad_info.get('department', 'Общий отдел') if ad_info and ad_info.get('department') not in ['Не указано', 'Ошибка'] else 'Общий отдел'
+                        department = ad_info.get('department', '') if ad_info and ad_info.get('department') not in ['Не указано', 'Ошибка'] else ''
                         position = ad_info.get('position', '') if ad_info and ad_info.get('position') not in ['Не указано', 'Ошибка'] else ''
                         
                         name_parts = [surname, fst_name, sec_name]

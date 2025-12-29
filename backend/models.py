@@ -11,23 +11,39 @@ from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, relationship
 from sqlalchemy.sql import func
 
+from .ad_user_info import get_user_info_by_login
+
 Base = declarative_base()
 
 
 class User(Base):
-    """Модель пользователя."""
+    """Единая модель пользователя с данными из Active Directory и Kerberos."""
     __tablename__ = 'users'
     
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(100), unique=True, nullable=False, index=True)
-    full_name = Column(String(200), nullable=True)  # Оставляем для обратной совместимости
+    
+    # ФИО
+    full_name = Column(String(200), nullable=True)
     surname = Column(String(100), nullable=True)  # Фамилия
     fst_name = Column(String(100), nullable=True)  # Имя
     sec_name = Column(String(100), nullable=True)  # Отчество
-    department = Column(String(100), nullable=False)
+    
+    # Рабочая информация
+    department = Column(String(100), nullable=False, default='')
     position = Column(String(100), nullable=True)  # Должность
     email = Column(String(200), unique=True, nullable=True)
+    
+    # Kerberos информация
+    principal = Column(String(200), nullable=True, index=True)  # username@REALM
+    realm = Column(String(100), nullable=True, index=True)
+    
+    # Роль и активность
+    role = Column(String(20), nullable=False, default='user')  # admin или user
     is_active = Column(Boolean, default=True)
+    
+    # Временные метки
+    last_login = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=func.now())
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
     
@@ -52,7 +68,11 @@ class User(Base):
             'department': self.department,
             'position': self.position or '',
             'email': self.email,
+            'principal': self.principal or '',
+            'realm': self.realm or '',
+            'role': self.role,
             'is_active': self.is_active,
+            'last_login': self.last_login.isoformat() if self.last_login else None,
             'created_at': self.created_at.isoformat() if self.created_at else None,
             'updated_at': self.updated_at.isoformat() if self.updated_at else None,
             'courses_completed': len([cp for cp in self.course_progress if cp.is_completed]),
@@ -376,8 +396,8 @@ class DatabaseManager:
         self._ensure_qa_schema()
         Base.metadata.create_all(bind=self.engine)
 
-    def cleanup_legacy_and_kerberos(self):
-        """Удалить устаревшие таблицы (например, mac_users) и очистить kerberos_users."""
+    def cleanup_legacy_tables(self):
+        """Удалить устаревшие таблицы (mac_users, kerberos_users)."""
         with self.engine.begin() as conn:
             try:
                 # Удаляем таблицу mac_users, если она существует
@@ -385,9 +405,8 @@ class DatabaseManager:
             except Exception:
                 pass
             try:
-                # Очищаем таблицу kerberos_users
-                conn.execute(text("DELETE FROM kerberos_users"))
-                # Сбрасывать AUTOINCREMENT у SQLite не обязательно, но можно
+                # Удаляем старую таблицу kerberos_users (теперь все в users)
+                conn.execute(text("DROP TABLE IF EXISTS kerberos_users"))
                 conn.execute(text("DELETE FROM sqlite_sequence WHERE name='kerberos_users'"))
             except Exception:
                 pass
@@ -397,234 +416,15 @@ class DatabaseManager:
         return self.SessionLocal()
     
     def init_sample_data(self):
-        """Инициализировать тестовые данные."""
-        session = self.get_session()
-        
-        try:
-            # Идёмпотентное наполнение: создаём только отсутствующие сущности
-            
-            # Создаем тестовых пользователей
-            users_data = [
-                {
-                    'username': 'ivan.petrov',
-                    'full_name': 'Иван Петров',
-                    'department': 'IT отдел',
-                    'email': 'ivan.petrov@company.com'
-                },
-                {
-                    'username': 'maria.sidorova',
-                    'full_name': 'Мария Сидорова',
-                    'department': 'HR отдел',
-                    'email': 'maria.sidorova@company.com'
-                },
-                {
-                    'username': 'alex.kuznetsov',
-                    'full_name': 'Алексей Кузнецов',
-                    'department': 'Финансовый отдел',
-                    'email': 'alex.kuznetsov@company.com'
-                },
-                {
-                    'username': 'elena.volkova',
-                    'full_name': 'Елена Волкова',
-                    'department': 'Маркетинг',
-                    'email': 'elena.volkova@company.com'
-                }
-            ]
-            
-            users = []
-            for user_data in users_data:
-                existing = session.query(User).filter(User.username == user_data['username'].lower()).first()
-                if existing:
-                    users.append(existing)
-                else:
-                    user = User(
-                        username=user_data['username'].lower(),
-                        full_name=user_data['full_name'],
-                        department=user_data['department'],
-                        email=user_data.get('email'),
-                        is_active=True
-                    )
-                    session.add(user)
-                    session.flush()
-                    users.append(user)
-            session.commit()
-            
-            # Создаем тестовые курсы
-            courses_data = [
-                {
-                    'title': 'Основы информационной безопасности',
-                    'description': 'Курс по основам информационной безопасности для всех сотрудников',
-                    'total_lessons': 5
-                },
-                {
-                    'title': 'Работа с корпоративными системами',
-                    'description': 'Обучение работе с внутренними корпоративными системами',
-                    'total_lessons': 8
-                },
-                {
-                    'title': 'Управление проектами',
-                    'description': 'Основы управления проектами и планирования',
-                    'total_lessons': 6
-                },
-                {
-                    'title': 'Клиентский сервис',
-                    'description': 'Обучение навыкам работы с клиентами',
-                    'total_lessons': 4
-                }
-            ]
-            
-            courses = []
-            for course_data in courses_data:
-                existing = session.query(Course).filter(Course.title == course_data['title']).first()
-                if existing:
-                    courses.append(existing)
-                else:
-                    course = Course(**course_data)
-                    session.add(course)
-                    session.flush()
-                    courses.append(course)
-            session.commit()
-            
-            # Создаем уроки для курсов
-            # Уроки — создаём по названию курса, без жёстких id
-            course_title_to_lessons = {
-                'Основы информационной безопасности': [
-                    ('Введение в информационную безопасность', 1),
-                    ('Пароли и аутентификация', 2),
-                    ('Фишинг и социальная инженерия', 3),
-                    ('Безопасность мобильных устройств', 4),
-                    ('Инциденты безопасности', 5),
-                ],
-                'Работа с корпоративными системами': [
-                    ('Введение в корпоративные системы', 1),
-                    ('Система управления документами', 2),
-                    ('CRM система', 3),
-                    ('Система учета рабочего времени', 4),
-                    ('Планировщик задач', 5),
-                    ('Отчетность и аналитика', 6),
-                    ('Интеграция систем', 7),
-                    ('Резервное копирование', 8),
-                ],
-                'Управление проектами': [
-                    ('Основы управления проектами', 1),
-                    ('Планирование проекта', 2),
-                    ('Управление ресурсами', 3),
-                    ('Контроль выполнения', 4),
-                    ('Управление рисками', 5),
-                    ('Завершение проекта', 6),
-                ],
-                'Клиентский сервис': [
-                    ('Основы клиентского сервиса', 1),
-                    ('Коммуникация с клиентами', 2),
-                    ('Решение конфликтов', 3),
-                    ('Обратная связь и улучшения', 4),
-                ],
-            }
-
-            for c in courses:
-                lessons = course_title_to_lessons.get(c.title, [])
-                for title, num in lessons:
-                    exists = session.query(Lesson).filter(
-                        Lesson.course_id == c.id,
-                        Lesson.lesson_number == num
-                    ).first()
-                    if not exists:
-                        session.add(Lesson(course_id=c.id, title=title, lesson_number=num))
-            session.commit()
-            
-            # Создаем прогресс пользователей
-            import random
-            
-            for user in users:
-                for course in courses:
-                    existing = session.query(UserCourseProgress).filter(
-                        UserCourseProgress.user_id == user.id,
-                        UserCourseProgress.course_id == course.id
-                    ).first()
-                    if existing:
-                        continue
-                    lessons_completed = random.randint(0, course.total_lessons)
-                    is_completed = lessons_completed == course.total_lessons
-                    session.add(UserCourseProgress(
-                        user_id=user.id,
-                        course_id=course.id,
-                        lessons_completed=lessons_completed,
-                        is_completed=is_completed,
-                        completed_at=datetime.now() if is_completed else None
-                    ))
-            
-            session.commit()
-            print("✅ Тестовые данные успешно созданы!")
-
-            # Создаем тестовые вопросы и ответы
-            from random import choice
-            # Берем существующих пользователей как авторов вопросов
-            all_users = session.query(User).all()
-            if all_users:
-                # Проверим, есть ли уже такие вопросы
-                def ensure_question(author, title, body, tags):
-                    existing_q = session.query(Question).filter(Question.title == title).first()
-                    if existing_q:
-                        return existing_q
-                    q = Question(author_id=author.id, title=title, body=body, tags=tags)
-                    session.add(q)
-                    session.flush()
-                    return q
-
-                q1 = ensure_question(all_users[0], 'Как обновить приложение?','Не получается обновить приложение до последней версии. Что делать?','Microsoft,Обновление,Word')
-                author2 = all_users[1] if len(all_users) > 1 else all_users[0]
-                q2 = ensure_question(author2, 'Где найти материалы по безопасности?','Ищу материалы из курса по ИБ.','ИБ,Материалы')
-                session.commit()
-
-                # Ответ от "админа" — в демо: первый пользователь
-                existing_a = session.query(Answer).filter(Answer.question_id == q1.id).first()
-                if not existing_a:
-                    a1 = Answer(question_id=q1.id, author_id=all_users[0].id, body='Перейдите в раздел Настройки -> Обновления и нажмите "Проверить обновления".')
-                    session.add(a1)
-                    q1.is_resolved = True
-                    session.commit()
-            
-        except Exception as e:
-            session.rollback()
-            print(f"❌ Ошибка при создании тестовых данных: {e}")
-        finally:
-            session.close()
-
-
-class KerberosUser(Base):
-    """Модель для Kerberos пользователей"""
-    __tablename__ = 'kerberos_users'
-    
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    username = Column(String(100), nullable=False, unique=True, index=True)
-    principal = Column(String(200), nullable=False, unique=True, index=True)  # username@REALM
-    realm = Column(String(100), nullable=False, index=True)
-    full_name = Column(String(200), nullable=True)  # Оставляем для обратной совместимости
-    surname = Column(String(100), nullable=True)  # Фамилия
-    fst_name = Column(String(100), nullable=True)  # Имя
-    sec_name = Column(String(100), nullable=True)  # Отчество
-    department = Column(String(100), nullable=True)
-    position = Column(String(100), nullable=True)  # Должность
-    email = Column(String(200), nullable=True)
-    role = Column(String(20), nullable=False, default='user')
-    is_active = Column(Boolean, default=True)
-    last_login = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=func.now())
-    updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
-    
-    def _get_full_name_from_parts(self) -> str:
-        """Собирает полное имя из частей."""
-        parts = []
-        if self.surname:
-            parts.append(self.surname)
-        if self.fst_name:
-            parts.append(self.fst_name)
-        if self.sec_name:
-            parts.append(self.sec_name)
-        return ' '.join(parts) if parts else ''
-    
-    def __repr__(self):
-        return f"<KerberosUser(username='{self.username}', principal='{self.principal}', role='{self.role}')>"
+        """
+        Инициализация БД только реальными пользователями из AD.
+        Тестовые данные (курсы, уроки, прогресс, вопросы) не создаются.
+        Пользователи создаются автоматически при аутентификации через Kerberos/Windows Auth.
+        """
+        # Метод оставлен для обратной совместимости, но не создает никаких данных
+        # Все пользователи создаются автоматически при аутентификации через
+        # simplified_real_kerberos_auth._auto_register_user() или real_kerberos_auth
+        print("ℹ️  Инициализация БД: пользователи будут создаваться автоматически при аутентификации из Active Directory")
 
 
 class KerberosSession(Base):

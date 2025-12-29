@@ -7,7 +7,7 @@ import sys
 sys.path.insert(0, os.path.dirname(__file__))
 
 from sqlalchemy import text
-from models import db_manager
+from database.models import db_manager
 
 
 def migrate_database():

@@ -60,7 +60,7 @@ class BaseConfig:
     _backend_dir = os.path.dirname(os.path.abspath(__file__))
     _db_path = os.path.join(_backend_dir, 'users_courses.db')
     DATABASE_URL = os.environ.get("DATABASE_URL", f"sqlite:///{_db_path}")
-    DATABASE_INIT_SAMPLE_DATA = os.environ.get("DATABASE_INIT_SAMPLE_DATA", "true").lower() == "true"
+    DATABASE_INIT_SAMPLE_DATA = os.environ.get("DATABASE_INIT_SAMPLE_DATA", "false").lower() == "true"
 
 
 class DevelopmentConfig(BaseConfig):
